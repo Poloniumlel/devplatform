@@ -154,6 +154,10 @@ func (r *Registry) Fail(id string, cause error) error {
 		return ErrInvalidFailureCause
 	}
 
+	if module.Status == StatusFailed {
+		return ErrInvalidTransition
+	}
+
 	module.Status = StatusFailed
 	module.Error = cause.Error()
 

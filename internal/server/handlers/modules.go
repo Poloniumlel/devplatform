@@ -94,6 +94,7 @@ const maxHTTPBodySize = modules.WASMMaxMessageSize
 type moduleHTTPRequest struct {
 	Method  string              `json:"method"`
 	Path    string              `json:"path"`
+	Query   map[string][]string `json:"query"`
 	Headers map[string][]string `json:"headers"`
 	Body    string              `json:"body"`
 }
@@ -106,11 +107,20 @@ type moduleHTTPResponse struct {
 
 func (h *ModuleHandler) Dispatch(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	modulePath := "/" + strings.TrimPrefix(chi.URLParam(r, "*"), "/")
+	modulePath := "/" + strings.TrimPrefix(
+		chi.URLParam(r, "*"),
+		"/",
+	)
 
-	if r.URL.RawQuery != "" {
-		modulePath += "?" + r.URL.RawQuery
-	}
+	h.DispatchModule(w, r, id, modulePath)
+}
+
+func (h *ModuleHandler) DispatchModule(
+	w http.ResponseWriter,
+	r *http.Request,
+	id string,
+	modulePath string,
+) {
 
 	// Limit incoming request bodies.
 	r.Body = http.MaxBytesReader(w, r.Body, maxHTTPBodySize)
@@ -133,6 +143,7 @@ func (h *ModuleHandler) Dispatch(w http.ResponseWriter, r *http.Request) {
 	request := moduleHTTPRequest{
 		Method:  r.Method,
 		Path:    modulePath,
+		Query:   r.URL.Query(),
 		Headers: headers,
 		Body:    string(body),
 	}

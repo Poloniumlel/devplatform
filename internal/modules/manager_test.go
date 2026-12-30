@@ -2,7 +2,9 @@ package modules
 
 import (
 	"errors"
+	"sync"
 	"testing"
+	"time"
 )
 
 type fakeRuntime struct {
@@ -130,5 +132,208 @@ func TestManagerDoesNotLoadAlreadyActiveModule(t *testing.T) {
 
 	if len(runtime.loaded) != 1 {
 		t.Errorf("expected exactly one load, got %d", len(runtime.loaded))
+	}
+}
+
+func TestManagerConcurrentActivate(t *testing.T) {
+	runtime := &fakeRuntime{}
+	manager := setupManagerTest(t, runtime)
+
+	const goroutines = 10
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	successes := 0
+
+	start := make(chan struct{})
+
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+			<-start
+
+			err := manager.Activate("example")
+
+			if err == nil {
+				mu.Lock()
+				successes++
+				mu.Unlock()
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	if successes != 1 {
+		t.Fatalf("expected 1 successful activation, got %d", successes)
+	}
+
+	if len(runtime.loaded) != 1 {
+		t.Fatalf("expected runtime to load once, got %d loads", len(runtime.loaded))
+	}
+}
+
+func TestManagerConcurrentDisable(t *testing.T) {
+	runtime := &fakeRuntime{}
+	manager := setupManagerTest(t, runtime)
+
+	if err := manager.Activate("example"); err != nil {
+		t.Fatalf("failed to activate module: %v", err)
+	}
+
+	const goroutines = 10
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	successes := 0
+
+	start := make(chan struct{})
+
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+			<-start
+
+			err := manager.Disable("example")
+
+			if err == nil {
+				mu.Lock()
+				successes++
+				mu.Unlock()
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	if successes != 1 {
+		t.Fatalf("expected 1 successful deactivation, got %d", successes)
+	}
+
+	if len(runtime.unloaded) != 1 {
+		t.Fatalf("expected runtime to unload once, got %d unloads", len(runtime.unloaded))
+	}
+}
+
+func TestManagerConcurrentFail(t *testing.T) {
+	runtime := &fakeRuntime{}
+	manager := setupManagerTest(t, runtime)
+
+	const goroutines = 10
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	successes := 0
+
+	start := make(chan struct{})
+
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+			<-start
+
+			err := manager.Fail("example", errors.New("test failure"))
+
+			if err == nil {
+				mu.Lock()
+				successes++
+				mu.Unlock()
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	if successes != 1 {
+		t.Fatalf("expected 1 successful failure transition, got %d", successes)
+	}
+}
+
+type blockingRuntime struct {
+	requestStarted chan struct{}
+	releaseRequest chan struct{}
+}
+
+func newBlockingRuntime() *blockingRuntime {
+	return &blockingRuntime{
+		requestStarted: make(chan struct{}),
+		releaseRequest: make(chan struct{}),
+	}
+}
+
+func (r *blockingRuntime) Load(_ *Module) error {
+	return nil
+}
+
+func (r *blockingRuntime) Unload(_ string) error {
+	return nil
+}
+
+func (r *blockingRuntime) HandleRequest(_ string, _ []byte) ([]byte, error) {
+	close(r.requestStarted)
+	<-r.releaseRequest
+
+	return []byte(`{"status":"finished"}`), nil
+}
+
+func TestManagerDisableWaitsForActiveRequest(t *testing.T) {
+	runtime := newBlockingRuntime()
+	manager := setupManagerTest(t, runtime)
+
+	if err := manager.Activate("example"); err != nil {
+		t.Fatalf("failed to activate module: %v", err)
+	}
+
+	requestDone := make(chan error, 1)
+
+	go func() {
+		_, err := manager.HandleRequest("example", []byte(`{}`))
+		requestDone <- err
+	}()
+
+	// Wait until the request is executing.
+	<-runtime.requestStarted
+
+	disableDone := make(chan error, 1)
+
+	go func() {
+		disableDone <- manager.Disable("example")
+	}()
+
+	// Disable should still be waiting for the request.
+	select {
+	case err := <-disableDone:
+		t.Fatalf("disable finished before request: %v", err)
+	case <-time.After(100 * time.Millisecond):
+		// Expected: Disable is waiting.
+	}
+
+	// Allow the request to finish.
+	close(runtime.releaseRequest)
+
+	if err := <-requestDone; err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+
+	if err := <-disableDone; err != nil {
+		t.Fatalf("disable failed: %v", err)
+	}
+
+	module, exists := manager.Get("example")
+	if !exists {
+		t.Fatal("module disappeared from registry")
+	}
+
+	if module.Status != StatusDisabled {
+		t.Fatalf("expected module status %q, got %q", StatusDisabled, module.Status)
 	}
 }

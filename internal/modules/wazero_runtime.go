@@ -13,11 +13,13 @@ import (
 )
 
 type WazeroRuntime struct {
-	mu        sync.Mutex
-	ctx       context.Context
-	runtime   wazero.Runtime
-	compiled  map[string]wazero.CompiledModule
-	instances map[string]api.Module
+	mu             sync.RWMutex
+	ctx            context.Context
+	runtime        wazero.Runtime
+	compiled       map[string]wazero.CompiledModule
+	instances      map[string]api.Module
+	routes         map[string][]RegisteredRoute
+	executionLocks map[string]*sync.Mutex
 }
 
 func NewWazeroRuntime() *WazeroRuntime {
@@ -29,10 +31,12 @@ func NewWazeroRuntime() *WazeroRuntime {
 	)
 
 	return &WazeroRuntime{
-		ctx:       ctx,
-		runtime:   runtime,
-		compiled:  make(map[string]wazero.CompiledModule),
-		instances: make(map[string]api.Module),
+		ctx:            ctx,
+		runtime:        runtime,
+		compiled:       make(map[string]wazero.CompiledModule),
+		instances:      make(map[string]api.Module),
+		routes:         make(map[string][]RegisteredRoute),
+		executionLocks: make(map[string]*sync.Mutex),
 	}
 }
 
@@ -105,8 +109,70 @@ func (r *WazeroRuntime) Load(module *Module) error {
 		return fmt.Errorf("instantiate WASM module %q: %w", id, err)
 	}
 
+	// Find the module initialization function.
+	init := instance.ExportedFunction(WASMInitExport)
+	if init == nil {
+		_ = instance.Close(r.ctx)
+		_ = compiled.Close(r.ctx)
+
+		return fmt.Errorf(
+			"module %q does not export %q",
+			id,
+			WASMInitExport,
+		)
+	}
+
+	// Initialize the module.
+	result, err := init.Call(r.ctx)
+	if err != nil {
+		_ = instance.Close(r.ctx)
+		_ = compiled.Close(r.ctx)
+
+		return fmt.Errorf("initialize WASM module %q: %w", id, err)
+	}
+
+	// The initialization function must return exactly one value.
+	if len(result) != 1 {
+		_ = instance.Close(r.ctx)
+		_ = compiled.Close(r.ctx)
+
+		return fmt.Errorf(
+			"module %q initialization returned an unexpected number of values",
+			id,
+		)
+	}
+
+	// Zero means successful initialization.
+	if result[0] != 0 {
+		_ = instance.Close(r.ctx)
+		_ = compiled.Close(r.ctx)
+
+		return fmt.Errorf(
+			"module %q initialization failed with code %d",
+			id,
+			result[0],
+		)
+	}
+
+	// Retrieve the routes registered by the module.
+	registeredRoutes, err := readWasmRoutes(instance)
+	if err != nil {
+		_ = instance.Close(r.ctx)
+		_ = compiled.Close(r.ctx)
+
+		return fmt.Errorf(
+			"retrieve routes from module %q: %w",
+			id,
+			err,
+		)
+	}
+
+	// Only store the module after successful initialization
+	// and route discovery.
 	r.compiled[id] = compiled
 	r.instances[id] = instance
+	r.routes[id] = registeredRoutes
+	r.executionLocks[id] = &sync.Mutex{}
 
 	return nil
 }
@@ -136,6 +202,8 @@ func (r *WazeroRuntime) Unload(moduleID string) error {
 	}
 
 	delete(r.compiled, moduleID)
+	delete(r.routes, moduleID)
+	delete(r.executionLocks, moduleID)
 
 	return nil
 }
@@ -150,6 +218,17 @@ func (r *WazeroRuntime) Close() error {
 
 	clear(r.instances)
 	clear(r.compiled)
+	clear(r.routes)
+	clear(r.executionLocks)
 
 	return nil
+}
+
+func (r *WazeroRuntime) Routes(moduleID string) []RegisteredRoute {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	routes := r.routes[moduleID]
+
+	return append([]RegisteredRoute(nil), routes...)
 }

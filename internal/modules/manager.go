@@ -3,9 +3,11 @@ package modules
 import (
 	"errors"
 	"fmt"
+	"sync"
 )
 
 type Manager struct {
+	mu       sync.RWMutex
 	registry *Registry
 	runtime  Runtime
 }
@@ -32,6 +34,8 @@ func (m *Manager) Get(id string) (*Module, bool) {
 }
 
 func (m *Manager) Activate(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	module, exists := m.registry.Get(id)
 	if !exists {
 		return ErrModuleNotFound
@@ -59,6 +63,8 @@ func (m *Manager) Activate(id string) error {
 }
 
 func (m *Manager) Disable(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	module, exists := m.registry.Get(id)
 	if !exists {
 		return ErrModuleNotFound
@@ -86,6 +92,8 @@ func (m *Manager) Disable(id string) error {
 }
 
 func (m *Manager) Fail(id string, cause error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.registry.Fail(id, cause)
 }
 
@@ -95,6 +103,9 @@ var (
 )
 
 func (m *Manager) HandleRequest(moduleID string, request []byte) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
 	module, exists := m.registry.Get(moduleID)
 	if !exists {
 		return nil, ErrModuleNotFound
