@@ -1,0 +1,16 @@
+{
+  "id": "example2",
+  "name": "Example Module",
+  "version": "1.0.0",
+  "description": "Our first platform module",
+  "platform_api": "1",
+  "backend": {
+    "runtime": "wasm",
+    "entry": "backend.wasm"
+  },
+  "frontend": {
+    "integration": "native",
+    "entry": "frontend/index.js"
+  },
+  "permissions": []
+}

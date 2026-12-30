@@ -1,0 +1,24 @@
+
+### Health check
+GET http://localhost:8080/health
+
+### List modules
+GET http://localhost:8080/api/modules/
+
+### List discovery errors
+GET http://localhost:8080/api/modules/errors
+
+### Activate example
+POST http://localhost:8080/api/modules/example/activate
+
+### Disable example
+POST http://localhost:8080/api/modules/example/disable
+
+### Simulate module failure
+POST http://localhost:8080/api/modules/example/fail
+
+### Activate nonexistent module
+POST http://localhost:8080/api/modules/nonexistent/activate
+
+###caall exeamaple wasm
+GET http://localhost:8080/api/modules/example/runtime/hello
